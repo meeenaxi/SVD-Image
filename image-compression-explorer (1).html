@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<!--
+  ============================================================================
+  IMAGE COMPRESSION EXPLORER  (v2, mobile-first)
+  ============================================================================
+  A single-file, in-browser demonstration of how linear algebra (the SVD) and
+  information theory (the DCT plus entropy) compress an image. Intended to be
+  reached by QR code on a phone: upload a picture (or load the built-in
+  sample), choose a method, drag the slider, and compare the result by wiping
+  across it, viewing it side by side, or inspecting the error map. The
+  mathematics is one tap away for those who want it.
+
+  HOW TO RUN / PUBLISH
+  --------------------
+  Open the file in any modern browser; no server is needed. To put it behind a
+  QR code, host this single file on any static host (GitHub Pages, a university
+  web space, Netlify) and point the QR at that URL. Uploaded images are
+  processed on the visitor's own device and are never sent anywhere.
+
+  LIMITATIONS
+  -----------
+    * ml-matrix (SVD) and KaTeX (formulas) load from cdn.jsdelivr.net. If
+      ml-matrix is unreachable a built-in Jacobi SVD takes over; if KaTeX is
+      unreachable, formulas appear as plain text.
+    * Dense SVD is O(n^3), so images larger than 256 px on the longest side are
+      downscaled first (stated on screen).
+    * DCT mode follows the JPEG recipe but estimates size from coefficient
+      entropy, not a real Huffman coder, so byte counts are information-
+      theoretic estimates rather than exact JPEG file sizes.
+  ============================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b2c52">
+<title>Image Compression Explorer</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" crossorigin="anonymous"></script>
+
+<style>
+  /* Palette: warm paper, ink navy, muted oxblood, a touch of brass. */
+  :root{
+    --paper:#f3efe6;
+    --card:#fcfbf7;
+    --ink:#131a2e;
+    --muted:#626777;
+    --line:#dcd6c8;
+    --line-2:#ebe6da;
+    --oxblood:#7d2a36;
+    --oxblood-dk:#5f1f29;
+    --oxblood-sf:#f1e4e3;
+    --navy:#1b2c52;
+    --navy-sf:#e6e9f1;
+    --brass:#a07f35;
+    --brass-sf:#f3ecd9;
+    --serif:"Source Serif 4",Georgia,"Times New Roman",serif;
+    --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,"SF Mono",Consolas,monospace;
+    --radius:14px;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; padding:0; }
+  body{
+    background:var(--paper); color:var(--ink); font-family:var(--sans);
+    font-size:16.5px; line-height:1.55; -webkit-font-smoothing:antialiased;
+    background-image:
+      linear-gradient(rgba(19,26,46,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(19,26,46,.035) 1px, transparent 1px);
+    background-size:28px 28px;
+  }
+  .wrap{ max-width:640px; margin:0 auto; padding:0 16px calc(48px + env(safe-area-inset-bottom)); }
+  :focus-visible{ outline:2px solid var(--brass); outline-offset:2px; }
+
+  /* ---- Hero -------------------------------------------------------------- */
+  .hero{
+    position:relative; overflow:hidden; margin:0 -16px 22px;
+    padding:calc(30px + env(safe-area-inset-top)) 22px 26px;
+    background:linear-gradient(165deg,#111c38 0%, var(--navy) 100%); color:#fff;
+    border-bottom:3px solid var(--brass);
+  }
+  .hero svg.bars{ position:absolute; right:-6px; bottom:0; width:58%; height:100%; opacity:.22; pointer-events:none; }
+  .hero > *:not(svg){ position:relative; }
+  .kicker{ font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; font-weight:600; color:#d9c48f; }
+  .hero h1{ font-family:var(--serif); font-weight:600; font-size:clamp(1.8rem,7vw,2.5rem); line-height:1.12;
+    margin:8px 0 10px; letter-spacing:-.01em; }
+  .hero h1 em{ font-style:italic; font-weight:500; color:#e8d7a6; }
+  .lede{ margin:0; max-width:34em; font-size:.97rem; color:rgba(255,255,255,.82); }
+  .ribbon{ display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+  .ribbon span{ font-family:var(--mono); font-size:.8rem; padding:5px 11px; border-radius:7px;
+    background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.18); color:#fff; }
+
+  /* ---- Cards ------------------------------------------------------------- */
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+    padding:18px; margin:14px 0; box-shadow:0 1px 2px rgba(19,26,46,.05), 0 8px 24px -16px rgba(19,26,46,.18);
+    animation:rise .45s ease both; }
+  @keyframes rise{ from{ opacity:0; transform:translateY(10px); } to{ opacity:1; transform:none; } }
+  .card h2{ font-family:var(--serif); font-size:1.12rem; font-weight:600; margin:0 0 12px; color:var(--navy);
+    display:flex; align-items:center; gap:10px; }
+  .card h2 .step{ font-family:var(--mono); font-size:.72rem; font-weight:700; color:#fff; background:var(--navy);
+    width:24px; height:24px; border-radius:50%; display:grid; place-items:center; flex:none; }
+
+  /* ---- Upload ------------------------------------------------------------ */
+  .drop{ display:block; border:1.5px dashed #c4bca9; border-radius:12px; padding:30px 18px; text-align:center;
+    cursor:pointer; transition:.18s; background:var(--paper); }
+  .drop:hover,.drop.drag{ border-color:var(--oxblood); background:var(--oxblood-sf); }
+  .drop svg{ width:38px; height:38px; stroke:var(--navy); fill:none; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .drop .big{ font-weight:600; margin-top:8px; }
+  .drop .sub{ font-size:.85rem; color:var(--muted); margin-top:2px; }
+  input[type=file]{ display:none; }
+  .or{ display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.78rem; text-transform:uppercase; letter-spacing:.1em; margin:14px 0; }
+  .or::before,.or::after{ content:""; flex:1; height:1px; background:var(--line); }
+  .privacy{ display:flex; align-items:center; gap:8px; font-size:.8rem; color:var(--muted); margin-top:14px; justify-content:center; text-align:center; }
+  .privacy svg{ width:14px; height:14px; stroke:var(--navy); fill:none; stroke-width:1.8; flex:none; }
+
+  /* ---- Buttons ----------------------------------------------------------- */
+  .btn{ border:none; border-radius:10px; padding:13px 14px; font:600 .95rem var(--sans); cursor:pointer;
+    transition:.15s; display:inline-flex; align-items:center; justify-content:center; gap:8px; }
+  .btn svg{ width:17px; height:17px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .btn.primary{ background:var(--oxblood); color:#fff; }
+  .btn.primary:hover{ background:var(--oxblood-dk); }
+  .btn.outline{ background:transparent; color:var(--navy); border:1.5px solid var(--navy); width:100%; }
+  .btn.outline:hover{ background:var(--navy-sf); }
+  .btn.ghost{ background:transparent; color:var(--navy); border:1.5px solid var(--line); }
+  .btn.ghost:hover{ border-color:var(--navy); }
+  .actions{ display:flex; gap:10px; margin-top:18px; }
+  .actions .primary{ flex:1; }
+
+  /* ---- Segmented controls ------------------------------------------------ */
+  .seg{ display:grid; gap:6px; padding:5px; background:var(--paper); border:1px solid var(--line); border-radius:12px; }
+  .seg.two{ grid-template-columns:1fr 1fr; }
+  .seg.three{ grid-template-columns:repeat(3,1fr); }
+  .seg button{ border:none; background:transparent; border-radius:8px; padding:10px 8px; font:600 .9rem var(--sans);
+    color:var(--muted); cursor:pointer; transition:.15s; line-height:1.25; }
+  .seg button small{ display:block; font-weight:500; font-size:.72rem; margin-top:2px; opacity:.85; }
+  .seg button.active{ background:var(--card); color:var(--navy); box-shadow:0 1px 3px rgba(19,26,46,.18); }
+  .seg.compact button{ padding:8px 6px; font-size:.82rem; }
+
+  /* ---- Slider ------------------------------------------------------------ */
+  .sliderhead{ display:flex; justify-content:space-between; align-items:baseline; margin:20px 0 4px; }
+  .sliderhead .lab{ font-size:.9rem; font-weight:600; }
+  .sliderhead .val{ font-family:var(--mono); font-weight:700; font-size:1.2rem; color:var(--oxblood); }
+  input[type=range]{ -webkit-appearance:none; appearance:none; width:100%; height:36px; background:transparent; margin:0; --fill:0%; }
+  input[type=range]::-webkit-slider-runnable-track{ height:6px; border-radius:99px;
+    background:linear-gradient(90deg,var(--oxblood) var(--fill),var(--line) var(--fill)); }
+  input[type=range]::-moz-range-track{ height:6px; border-radius:99px;
+    background:linear-gradient(90deg,var(--oxblood) var(--fill),var(--line) var(--fill)); }
+  input[type=range]::-webkit-slider-thumb{ -webkit-appearance:none; width:28px; height:28px; border-radius:50%;
+    background:var(--card); border:3px solid var(--navy); margin-top:-11px; box-shadow:0 2px 6px rgba(19,26,46,.3); cursor:pointer; }
+  input[type=range]::-moz-range-thumb{ width:24px; height:24px; border-radius:50%; background:var(--card);
+    border:3px solid var(--navy); box-shadow:0 2px 6px rgba(19,26,46,.3); cursor:pointer; }
+  .scale{ display:flex; justify-content:space-between; font-size:.74rem; color:var(--muted); }
+  .chips{ display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; align-items:center; }
+  .chips .cl{ font-size:.74rem; color:var(--muted); text-transform:uppercase; letter-spacing:.1em; margin-right:2px; }
+  .chip{ border:1px solid var(--line); background:var(--card); color:var(--navy); border-radius:99px; padding:6px 14px;
+    font:600 .82rem var(--sans); cursor:pointer; transition:.15s; }
+  .chip:hover{ border-color:var(--brass); background:var(--brass-sf); }
+
+  /* ---- Comparison stage --------------------------------------------------- */
+  .stage{ position:relative; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#fff; margin-top:12px; --wipe:50%; }
+  .layer{ margin:0; position:relative; }
+  .layer canvas{ display:block; width:100%; height:auto; }
+  .layer figcaption{ position:absolute; bottom:8px; font-size:.72rem; font-weight:600; letter-spacing:.04em;
+    padding:3px 9px; border-radius:99px; background:rgba(19,26,46,.78); color:#fff; display:flex; gap:8px; }
+  .layer figcaption b{ font-family:var(--mono); font-weight:700; color:#e8d7a6; }
+  .layer.orig figcaption{ left:8px; }
+  .layer.comp figcaption{ right:8px; }
+  .layer.err figcaption{ left:8px; }
+
+  .stage[data-view=wipe]{ touch-action:pan-y; cursor:ew-resize; }
+  .stage[data-view=wipe] .comp{ position:absolute; inset:0; clip-path:inset(0 0 0 var(--wipe)); }
+  .stage[data-view=wipe] .err{ display:none; }
+  .stage[data-view=side]{ display:grid; grid-template-columns:1fr 1fr; gap:8px; border:none; background:none; overflow:visible; }
+  .stage[data-view=side] .layer{ border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .stage[data-view=side] .err, .stage[data-view=side] .handle{ display:none; }
+  .stage[data-view=error] .orig, .stage[data-view=error] .comp, .stage[data-view=error] .handle{ display:none; }
+
+  .handle{ position:absolute; top:0; bottom:0; left:var(--wipe); width:2px; margin-left:-1px; background:#fff;
+    box-shadow:0 0 0 1px rgba(19,26,46,.35); outline-offset:6px; }
+  .handle .knob{ position:absolute; top:50%; left:50%; width:34px; height:34px; margin:-17px 0 0 -17px; border-radius:50%;
+    background:var(--navy); border:2px solid #fff; display:grid; place-items:center; box-shadow:0 2px 8px rgba(0,0,0,.35); }
+  .handle .knob svg{ width:18px; height:18px; stroke:#fff; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .hint{ font-size:.76rem; color:var(--muted); margin:8px 0 0; }
+
+  /* ---- Stats -------------------------------------------------------------- */
+  .stats{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:14px; }
+  .stat{ background:var(--paper); border:1px solid var(--line-2); border-radius:10px; padding:11px 8px; text-align:center; }
+  .stat .k{ font-size:.66rem; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); font-weight:600; }
+  .stat .v{ font-family:var(--mono); font-size:1.15rem; font-weight:700; margin-top:3px; }
+  .stat .v.maroon{ color:var(--oxblood); } .stat .v.navy{ color:var(--navy); }
+
+  .sizebar{ margin-top:16px; }
+  .sizebar .row{ display:grid; grid-template-columns:78px 1fr auto; align-items:center; gap:10px; font-size:.8rem; margin:6px 0; }
+  .sizebar .bar{ height:10px; background:var(--line-2); border-radius:99px; overflow:hidden; }
+  .sizebar .bar i{ display:block; height:100%; border-radius:99px; transition:width .35s ease; }
+  .sizebar .row:nth-child(1) .bar i{ background:var(--navy); }
+  .sizebar .row:nth-child(2) .bar i{ background:var(--oxblood); }
+  .sizebar .row b{ font-family:var(--mono); font-size:.78rem; }
+  .sizebar .cap{ font-size:.72rem; color:var(--muted); margin-top:4px; }
+
+  .insight{ background:var(--brass-sf); border-left:3px solid var(--brass); border-radius:8px; padding:12px 14px;
+    font-size:.94rem; margin-top:16px; }
+  .insight b{ font-family:var(--mono); color:var(--oxblood-dk); }
+
+  /* ---- Maths accordion ---------------------------------------------------- */
+  details.maths{ border:1px solid var(--line); border-radius:var(--radius); margin:14px 0; overflow:hidden; background:var(--card);
+    box-shadow:0 1px 2px rgba(19,26,46,.05); }
+  details.maths > summary{ list-style:none; cursor:pointer; padding:16px 18px; font-family:var(--serif); font-weight:600; font-size:1.05rem;
+    color:var(--navy); display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  details.maths > summary::-webkit-details-marker{ display:none; }
+  details.maths > summary small{ display:block; font-family:var(--sans); font-weight:400; color:var(--muted); font-size:.78rem; }
+  details.maths > summary svg{ width:18px; height:18px; stroke:var(--oxblood); fill:none; stroke-width:2; transition:.2s; flex:none; }
+  details.maths[open] > summary svg{ transform:rotate(180deg); }
+  .maths-body{ padding:6px 18px 18px; border-top:1px solid var(--line); }
+  .maths-body h4{ font-family:var(--serif); font-size:.98rem; color:var(--navy); margin:20px 0 4px; }
+  .formula{ background:var(--paper); border:1px solid var(--line-2); border-left:3px solid var(--oxblood); border-radius:8px;
+    padding:11px 14px; margin:12px 0; overflow-x:auto; }
+  .formula .lab{ font-size:.68rem; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); font-weight:600; margin-bottom:6px; }
+  .mnote{ font-size:.9rem; margin:10px 0; }
+  .mnote b{ font-family:var(--mono); color:var(--oxblood); font-size:.86em; }
+  canvas.chart{ width:100%; height:auto; background:#fff; border:1px solid var(--line); border-radius:8px; display:block; margin-top:6px; }
+  .legend{ display:flex; gap:16px; flex-wrap:wrap; margin-top:8px; font-size:.76rem; color:var(--muted); }
+  .legend span{ display:inline-flex; align-items:center; gap:6px; }
+  .sw{ width:14px; height:9px; border-radius:2px; display:inline-block; }
+  .layers{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:8px; }
+  .layers figure{ margin:0; }
+  .layers canvas{ width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  .layers figcaption{ font-family:var(--mono); font-size:.68rem; color:var(--muted); margin-top:3px; text-align:center; }
+  canvas.basis{ width:100%; max-width:320px; height:auto; display:block; margin:8px auto 0; border:1px solid var(--line); border-radius:8px; background:var(--paper); }
+  .zig{ font-family:var(--mono); font-size:.8rem; line-height:1.8; background:var(--paper); border:1px solid var(--line-2);
+    border-radius:8px; padding:10px 12px; margin-top:8px; max-height:120px; overflow:auto; }
+  .zig b{ color:var(--navy); } .zig .z{ color:#aaa597; }
+
+  /* ---- Messages / footer ------------------------------------------------- */
+  #msg{ border-radius:10px; padding:12px 14px; font-size:.9rem; margin:12px 0; display:none; }
+  #msg.show{ display:block; }
+  #msg.info{ background:var(--navy-sf); border:1px solid #cdd3e3; color:var(--navy); }
+  #msg.error{ background:var(--oxblood-sf); border:1px solid #e0bcc0; color:var(--oxblood-dk); }
+  #msg.warn{ background:var(--brass-sf); border:1px solid #e3d3a4; color:#6e5518; }
+  .hidden{ display:none !important; }
+  footer{ color:var(--muted); font-size:.78rem; margin-top:28px; text-align:center; line-height:1.7; }
+  footer a{ color:var(--oxblood); }
+  .engine-badge b{ color:var(--navy); }
+  @media (prefers-reduced-motion:reduce){ *{ animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <svg class="bars" id="heroBars" viewBox="0 0 240 160" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <div class="kicker">Gujarat University &middot; Data Science</div>
+    <h1>Image Compression <em>Explorer</em></h1>
+    <p class="lede">Watch a photograph being rebuilt from fewer and fewer numbers, first with the singular value decomposition, then with the transform used by JPEG.</p>
+    <div class="ribbon"><span>A = U&Sigma;V<sup>T</sup></span><span>F&#770; = round(F / Q)</span></div>
+  </header>
+
+  <!-- STEP 1 -->
+  <section class="card" id="uploadCard">
+    <h2><span class="step">1</span>Choose an image</h2>
+    <label class="drop" id="drop" for="file">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg>
+      <div class="big">Tap to upload a photograph</div>
+      <div class="sub">or drag one here. JPEG, PNG, WebP, HEIC</div>
+    </label>
+    <input type="file" id="file" accept="image/*">
+    <div class="or">or</div>
+    <button class="btn outline" id="sampleBtn" type="button">Load the built-in sample</button>
+    <div class="privacy">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+      Runs entirely on your device. Nothing is uploaded.
+    </div>
+  </section>
+
+  <div id="msg" class="info" role="status"></div>
+
+  <!-- STEP 2 -->
+  <section class="card hidden" id="controlCard">
+    <h2><span class="step">2</span>Choose a method</h2>
+    <div class="seg two" id="modeswitch">
+      <button data-mode="svd" class="active">Greyscale<small>low rank, SVD</small></button>
+      <button data-mode="dct">Colour<small>JPEG style, DCT</small></button>
+    </div>
+
+    <div class="sliderhead">
+      <span class="lab" id="sliderLab">Layers kept (rank k)</span>
+      <span class="val" id="sliderVal">-</span>
+    </div>
+    <input type="range" id="slider" min="1" max="1" value="1" step="1" aria-labelledby="sliderLab">
+    <div class="scale"><span id="scaleLo">smaller file</span><span id="scaleHi">sharper image</span></div>
+
+    <div class="chips" id="chips">
+      <span class="cl">Presets</span>
+      <button class="chip" data-p="0" type="button">Minimal</button>
+      <button class="chip" data-p="1" type="button">Balanced</button>
+      <button class="chip" data-p="2" type="button">Crisp</button>
+    </div>
+
+    <div class="actions">
+      <button class="btn primary" id="downloadBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
+        Download compressed image
+      </button>
+      <button class="btn ghost" id="resetBtn" type="button" aria-label="Start over" title="Start over">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6"/><path d="M5.5 15a8 8 0 100-6L4 10"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- STEP 3 -->
+  <section class="card hidden" id="resultCard">
+    <h2><span class="step">3</span>Compare the result</h2>
+    <div class="seg three compact" id="viewswitch">
+      <button data-view="wipe" class="active">Wipe</button>
+      <button data-view="side">Side by side</button>
+      <button data-view="error">Error map</button>
+    </div>
+
+    <div class="stage" id="stage" data-view="wipe">
+      <figure class="layer orig"><canvas id="origCanvas"></canvas><figcaption>Original</figcaption></figure>
+      <figure class="layer comp"><canvas id="compCanvas"></canvas><figcaption><span>Compressed</span><b id="compTag">-</b></figcaption></figure>
+      <figure class="layer err"><canvas id="errCanvas"></canvas><figcaption>Absolute error, x4</figcaption></figure>
+      <div class="handle" id="handle" role="slider" tabindex="0" aria-label="Comparison position"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+        <span class="knob"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg></span>
+      </div>
+    </div>
+    <p class="hint" id="viewHint">Drag across the picture to reveal the original on the left and the compressed version on the right.</p>
+
+    <div class="stats" id="statRow"></div>
+    <div class="sizebar" id="sizeBar"></div>
+    <div class="insight" id="insight"></div>
+  </section>
+
+  <!-- MATHS -->
+  <details class="maths hidden" id="mathsPanel">
+    <summary>
+      <span>Show the mathematics<small>formulas, singular values and transform patterns</small></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+    </summary>
+    <div class="maths-body" id="mathsBody"></div>
+  </details>
+
+  <footer>
+    <div class="engine-badge">SVD engine: <b id="engineText">-</b></div>
+    Built for a Gujarat University demonstration. SVD via
+    <a href="https://github.com/mljs/matrix" target="_blank" rel="noopener">ml-matrix</a>,
+    formulas via <a href="https://katex.org" target="_blank" rel="noopener">KaTeX</a>.
+  </footer>
+</div>
+
+<script type="module">
+"use strict";
+/* =========================================================================
+   SECTION 0.  SVD library with a graceful fallback.
+   ========================================================================= */
+let mlMatrix = null;
+try {
+  const mod = await import('https://cdn.jsdelivr.net/npm/ml-matrix@6/+esm');
+  if (mod && typeof mod.SingularValueDecomposition === 'function' && typeof mod.Matrix === 'function') mlMatrix = mod;
+} catch (e) { mlMatrix = null; }
+const SVD_ENGINE = mlMatrix ? 'ml-matrix (Golub-Reinsch)' : 'built-in Jacobi fallback';
+document.getElementById('engineText').textContent = SVD_ENGINE;
+
+/* Decorative hero: a decaying singular-value spectrum. */
+(function heroBars() {
+  const svg = document.getElementById('heroBars'); let h = '';
+  for (let i = 0; i < 28; i++) {
+    const v = 150 * Math.exp(-i * 0.19) + 4, x = i * 8.6;
+    h += `<rect x="${x.toFixed(1)}" y="${(160 - v).toFixed(1)}" width="6.2" height="${v.toFixed(1)}" rx="1" fill="${i < 8 ? '#e8d7a6' : '#ffffff'}"/>`;
+  }
+  svg.innerHTML = h;
+})();
+
+/* =========================================================================
+   SECTION 1.  Numeric helpers.
+   ========================================================================= */
+const clamp255 = v => v < 0 ? 0 : v > 255 ? 255 : v;
+const fmt = (x, d = 2) => !isFinite(x) ? '\u221e' : (Math.abs(x) >= 1000 ? Math.round(x).toLocaleString() : x.toFixed(d));
+const fmtInt = x => Math.round(x).toLocaleString();
+
+/* Cyclic Jacobi eigensolver for a symmetric matrix (fallback SVD path). */
+function jacobiSymmetric(ain) {
+  const n = ain.length;
+  const a = ain.map(r => Float64Array.from(r));
+  const v = Array.from({ length: n }, (_, i) => { const r = new Float64Array(n); r[i] = 1; return r; });
+  const d = new Float64Array(n), b = new Float64Array(n), z = new Float64Array(n);
+  for (let i = 0; i < n; i++) { d[i] = a[i][i]; b[i] = a[i][i]; }
+  const rot = (m, s, tau, i, j, k, l) => { const g = m[i][j], h = m[k][l]; m[i][j] = g - s * (h + g * tau); m[k][l] = h + s * (g - h * tau); };
+  for (let sweep = 0; sweep < 100; sweep++) {
+    let sm = 0; for (let p = 0; p < n - 1; p++) for (let q = p + 1; q < n; q++) sm += Math.abs(a[p][q]);
+    if (sm === 0) break;
+    const tresh = sweep < 4 ? 0.2 * sm / (n * n) : 0;
+    for (let p = 0; p < n - 1; p++) for (let q = p + 1; q < n; q++) {
+      const g = 100 * Math.abs(a[p][q]);
+      if (sweep > 4 && Math.abs(d[p]) + g === Math.abs(d[p]) && Math.abs(d[q]) + g === Math.abs(d[q])) a[p][q] = 0;
+      else if (Math.abs(a[p][q]) > tresh) {
+        let h = d[q] - d[p], t;
+        if (Math.abs(h) + g === Math.abs(h)) t = a[p][q] / h;
+        else { const th = 0.5 * h / a[p][q]; t = 1 / (Math.abs(th) + Math.sqrt(1 + th * th)); if (th < 0) t = -t; }
+        const c = 1 / Math.sqrt(1 + t * t), s = t * c, tau = s / (1 + c);
+        h = t * a[p][q]; z[p] -= h; z[q] += h; d[p] -= h; d[q] += h; a[p][q] = 0;
+        for (let j = 0; j < p; j++) rot(a, s, tau, j, p, j, q);
+        for (let j = p + 1; j < q; j++) rot(a, s, tau, p, j, j, q);
+        for (let j = q + 1; j < n; j++) rot(a, s, tau, p, j, q, j);
+        for (let j = 0; j < n; j++) rot(v, s, tau, j, p, j, q);
+      }
+    }
+    for (let p = 0; p < n; p++) { b[p] += z[p]; d[p] = b[p]; z[p] = 0; }
+  }
+  return { values: d, vectors: v };
+}
+
+/* Unified SVD -> { U (m*r), S (r), V (n*r), m, n, r }, sorted descending. */
+function computeSVD(A) {
+  const m = A.length, n = A[0].length, r = Math.min(m, n);
+  if (mlMatrix) {
+    const M = new mlMatrix.Matrix(A.map(row => Array.from(row)));
+    const svd = new mlMatrix.SingularValueDecomposition(M, { autoTranspose: true });
+    const Sraw = svd.diagonal, Uraw = svd.leftSingularVectors.to2DArray(), Vraw = svd.rightSingularVectors.to2DArray();
+    const order = Array.from({ length: r }, (_, i) => i).sort((a, b) => Sraw[b] - Sraw[a]);
+    const S = new Float64Array(r), U = new Float64Array(m * r), V = new Float64Array(n * r);
+    for (let t = 0; t < r; t++) { const o = order[t]; S[t] = Sraw[o];
+      for (let i = 0; i < m; i++) U[i * r + t] = Uraw[i][o];
+      for (let j = 0; j < n; j++) V[j * r + t] = Vraw[j][o]; }
+    return { U, S, V, m, n, r };
+  }
+  const S = new Float64Array(r), U = new Float64Array(m * r), V = new Float64Array(n * r);
+  if (n <= m) {
+    const G = Array.from({ length: n }, () => new Float64Array(n));
+    for (let p = 0; p < n; p++) for (let q = p; q < n; q++) { let s = 0; for (let i = 0; i < m; i++) s += A[i][p] * A[i][q]; G[p][q] = s; G[q][p] = s; }
+    const { values, vectors } = jacobiSymmetric(G);
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => values[b] - values[a]);
+    for (let t = 0; t < r; t++) { const o = order[t], sg = Math.sqrt(Math.max(values[o], 0)); S[t] = sg;
+      for (let j = 0; j < n; j++) V[j * r + t] = vectors[j][o];
+      if (sg > 1e-9) for (let i = 0; i < m; i++) { let s = 0; for (let j = 0; j < n; j++) s += A[i][j] * vectors[j][o]; U[i * r + t] = s / sg; } }
+  } else {
+    const G = Array.from({ length: m }, () => new Float64Array(m));
+    for (let p = 0; p < m; p++) for (let q = p; q < m; q++) { let s = 0; for (let j = 0; j < n; j++) s += A[p][j] * A[q][j]; G[p][q] = s; G[q][p] = s; }
+    const { values, vectors } = jacobiSymmetric(G);
+    const order = Array.from({ length: m }, (_, i) => i).sort((a, b) => values[b] - values[a]);
+    for (let t = 0; t < r; t++) { const o = order[t], sg = Math.sqrt(Math.max(values[o], 0)); S[t] = sg;
+      for (let i = 0; i < m; i++) U[i * r + t] = vectors[i][o];
+      if (sg > 1e-9) for (let j = 0; j < n; j++) { let s = 0; for (let i = 0; i < m; i++) s += A[i][j] * vectors[i][o]; V[j * r + t] = s / sg; } }
+  }
+  return { U, S, V, m, n, r };
+}
+
+/* =========================================================================
+   SECTION 2.  State and DOM helpers.
+   ========================================================================= */
+const state = {
+  mode: 'svd', rgba: null, cols: 0, rows: 0, origW: 0, origH: 0, downscaled: false, grey: null,
+  svd: null, scaledU: null, totalEnergy: 0, k: 1, dct: null, quality: 50,
+};
+const $ = id => document.getElementById(id);
+const msgEl = $('msg');
+const showMsg = (kind, html) => { msgEl.className = kind + ' show'; msgEl.innerHTML = html; };
+const hideMsg = () => { msgEl.className = 'info'; msgEl.innerHTML = ''; };
+
+/* =========================================================================
+   SECTION 3.  Upload, sample image, greyscale, downscale.
+   ========================================================================= */
+const MAX_SIDE = 256, MAX_FILE_BYTES = 25 * 1024 * 1024;
+$('file').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) loadFile(f); e.target.value = ''; });
+const drop = $('drop');
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) loadFile(f); });
+$('sampleBtn').addEventListener('click', () => { hideMsg(); ingest(makeSample()); });
+
+function loadFile(file) {
+  hideMsg();
+  if (!file.type || !file.type.startsWith('image/')) {
+    showMsg('error', '<b>That is not an image.</b> Please choose a JPEG, PNG, WebP or similar file.'); return;
+  }
+  if (file.size > MAX_FILE_BYTES) showMsg('warn', 'Large file (' + fmt(file.size / 1048576, 1) + ' MB). It will be scaled down first.');
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => { try { ingest(img); } catch (err) { showMsg('error', '<b>Could not process this image.</b> ' + (err.message || err)); } URL.revokeObjectURL(url); };
+  img.onerror = () => { URL.revokeObjectURL(url); showMsg('error', '<b>Could not read that file.</b> It may be corrupt or in an unsupported format.'); };
+  img.src = url;
+}
+
+/* A deterministic synthetic scene: smooth gradients, edges and fine periodic
+   texture, so both methods have something interesting to show. */
+function makeSample() {
+  const w = 256, h = 192, c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, h * 0.75);
+  sky.addColorStop(0, '#22335c'); sky.addColorStop(0.55, '#85708a'); sky.addColorStop(1, '#e0b58a');
+  g.fillStyle = sky; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 46; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.22 + 0.5 * ((i * 37) % 10) / 10) + ')'; g.fillRect((i * 97) % w, (i * 53) % 72, 1, 1); }
+  g.fillStyle = '#f4ddb0'; g.beginPath(); g.arc(184, 108, 23, 0, Math.PI * 2); g.fill();
+  [['#53506b', 118, 16, 0.035, 0.4], ['#37374f', 132, 14, 0.05, 2.1], ['#20233a', 146, 10, 0.07, 4.0]].forEach(([col, base, amp, f, ph]) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, h);
+    for (let x = 0; x <= w; x += 2) g.lineTo(x, base + amp * Math.sin(x * f + ph));
+    g.lineTo(w, h); g.closePath(); g.fill();
+  });
+  g.fillStyle = '#161a2c'; g.fillRect(26, 74, 62, 84);
+  for (let r = 0; r < 8; r++) for (let q = 0; q < 6; q++) if ((r * 3 + q * 5) % 4 !== 0) { g.fillStyle = '#e8c27a'; g.fillRect(32 + q * 9.5, 80 + r * 9, 5, 5); }
+  g.fillStyle = '#0f1120'; g.fillRect(0, 156, w, h - 156);
+  for (let x = 0; x < w; x += 4) { g.fillStyle = '#2a2f4f'; g.fillRect(x, 158, 2, h - 158); }
+  return c;
+}
+
+function ingest(img) {
+  const ow = img.naturalWidth || img.width, oh = img.naturalHeight || img.height;
+  if (!ow || !oh) throw new Error('Image has zero size.');
+  let w = ow, h = oh, downscaled = false; const longest = Math.max(ow, oh);
+  if (longest > MAX_SIDE) { const s = MAX_SIDE / longest; w = Math.max(1, Math.round(ow * s)); h = Math.max(1, Math.round(oh * s)); downscaled = true; }
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const grey = Array.from({ length: h }, () => new Float64Array(w));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; grey[y][x] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]; }
+  Object.assign(state, { rgba, cols: w, rows: h, origW: ow, origH: oh, downscaled, grey, svd: null, dct: null, k: 1, quality: 50 });
+
+  if (downscaled) showMsg('info', 'Loaded and scaled from <b>' + ow + '\u00d7' + oh + '</b> to <b>' + w + '\u00d7' + h + '</b> so it stays fast in the browser.');
+  else hideMsg();
+
+  $('controlCard').classList.remove('hidden');
+  $('resultCard').classList.remove('hidden');
+  $('mathsPanel').classList.remove('hidden');
+  setWipe(50);
+  prepareMode();
+  $('controlCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* =========================================================================
+   SECTION 4.  Mode, slider, presets, comparison views.
+   ========================================================================= */
+$('modeswitch').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-mode]'); if (!btn || btn.dataset.mode === state.mode) return;
+  state.mode = btn.dataset.mode;
+  for (const b of $('modeswitch').children) b.classList.toggle('active', b.dataset.mode === state.mode);
+  if (state.grey) prepareMode();
+});
+
+function paintSlider() {
+  const s = $('slider'), span = (+s.max - +s.min) || 1;
+  s.style.setProperty('--fill', ((+s.value - +s.min) / span * 100) + '%');
+}
+function configureSlider() {
+  const s = $('slider');
+  if (state.mode === 'svd') {
+    $('sliderLab').textContent = 'Layers kept (rank k)';
+    const r = state.svd ? state.svd.r : 1;
+    s.min = 1; s.max = Math.max(1, r); s.step = 1;
+    s.value = state.k = Math.min(state.k || 1, r);
+    $('sliderVal').textContent = state.k + ' / ' + r;
+  } else {
+    $('sliderLab').textContent = 'JPEG quality';
+    s.min = 1; s.max = 100; s.step = 1; s.value = state.quality;
+    $('sliderVal').textContent = state.quality;
+  }
+  paintSlider();
+}
+
+let raf = false;
+$('slider').addEventListener('input', () => {
+  const v = parseInt($('slider').value, 10);
+  if (state.mode === 'svd') { state.k = v; $('sliderVal').textContent = v + ' / ' + state.svd.r; }
+  else { state.quality = v; $('sliderVal').textContent = v; }
+  paintSlider();
+  if (raf) return; raf = true;
+  requestAnimationFrame(() => { raf = false; state.mode === 'svd' ? updateSVD() : updateDCT(); });
+});
+
+$('chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b || !state.grey) return;
+  const p = +b.dataset.p, s = $('slider');
+  if (state.mode === 'svd') { if (!state.svd) return; s.value = Math.max(1, Math.round(state.svd.r * [0.03, 0.10, 0.35][p])); }
+  else s.value = [10, 40, 85][p];
+  s.dispatchEvent(new Event('input'));
+});
+
+/* Comparison views: wipe, side by side, error map. */
+const stage = $('stage'), handle = $('handle');
+const HINTS = {
+  wipe: 'Drag across the picture to reveal the original on the left and the compressed version on the right.',
+  side: 'The original and the compressed image, side by side.',
+  error: 'Darker means a larger difference from the original. Contrast is amplified four times.',
+};
+function setWipe(p) {
+  const v = Math.max(0, Math.min(100, p));
+  stage.style.setProperty('--wipe', v + '%'); handle.setAttribute('aria-valuenow', Math.round(v)); stage._wipe = v;
+}
+$('viewswitch').addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]'); if (!b) return;
+  stage.dataset.view = b.dataset.view; $('viewHint').textContent = HINTS[b.dataset.view];
+  for (const x of $('viewswitch').children) x.classList.toggle('active', x === b);
+});
+let dragging = false;
+const wipeFrom = e => { const r = stage.getBoundingClientRect(); setWipe((e.clientX - r.left) / r.width * 100); };
+stage.addEventListener('pointerdown', e => { if (stage.dataset.view !== 'wipe') return; dragging = true; stage.setPointerCapture(e.pointerId); wipeFrom(e); });
+stage.addEventListener('pointermove', e => { if (dragging) wipeFrom(e); });
+['pointerup', 'pointercancel'].forEach(t => stage.addEventListener(t, () => { dragging = false; }));
+handle.addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') { setWipe((stage._wipe ?? 50) - 5); e.preventDefault(); }
+  if (e.key === 'ArrowRight') { setWipe((stage._wipe ?? 50) + 5); e.preventDefault(); }
+});
+
+function prepareMode() {
+  configureSlider();
+  if (state.mode === 'svd') {
+    if (!state.svd) { showMsg('info', 'Computing the decomposition...'); setTimeout(() => { try { buildSVD(); renderSVDMaths(); updateSVD(); hideMsg(); } catch (e) { showMsg('error', '<b>Decomposition failed.</b> ' + (e.message || e)); } }, 20); return; }
+    renderSVDMaths(); updateSVD();
+  } else {
+    if (!state.dct) buildDCT();
+    renderDCTMaths(); updateDCT();
+  }
+}
+
+/* Shared result helpers: error map and size bars. */
+function drawError(diff, w, h) {
+  const cv = $('errCanvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(w, h);
+  for (let p = 0; p < w * h; p++) {
+    const t = Math.min(1, diff[p] * 4 / 255), o = p * 4;
+    img.data[o] = 252 + (88 - 252) * t; img.data[o + 1] = 251 + (28 - 251) * t; img.data[o + 2] = 247 + (40 - 247) * t; img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function setSizeBar(unit, orig, comp, f) {
+  const pct = Math.max(1.5, Math.min(100, comp / orig * 100));
+  $('sizeBar').innerHTML =
+    `<div class="row"><span>Original</span><div class="bar"><i style="width:100%"></i></div><b>${f(orig)}</b></div>` +
+    `<div class="row"><span>Compressed</span><div class="bar"><i style="width:${pct}%"></i></div><b>${f(comp)}</b></div>` +
+    `<div class="cap">${unit}</div>`;
+}
+
+/* =========================================================================
+   SECTION 5.  MODE 1: SVD low-rank compression.
+   ========================================================================= */
+function buildSVD() {
+  const t0 = performance.now();
+  const svd = computeSVD(state.grey); state.svd = svd;
+  const { U, S, m, r } = svd, scaledU = new Float64Array(m * r);
+  for (let i = 0; i < m; i++) for (let t = 0; t < r; t++) scaledU[i * r + t] = U[i * r + t] * S[t];
+  state.scaledU = scaledU;
+  let tot = 0; for (let t = 0; t < r; t++) tot += S[t] * S[t]; state.totalEnergy = tot;
+  state.buildMs = performance.now() - t0;
+  state.k = Math.max(1, Math.round(r * 0.08));
+  configureSlider();
+}
+function reconstructRankK(k) {
+  const { V, m, n, r } = state.svd, sU = state.scaledU, out = new Float32Array(m * n);
+  for (let i = 0; i < m; i++) { const ub = i * r;
+    for (let j = 0; j < n; j++) { const vb = j * r; let s = 0; for (let t = 0; t < k; t++) s += sU[ub + t] * V[vb + t]; out[i * n + j] = s; } }
+  return out;
+}
+function errorVsOriginal(recon) {
+  const { m, n } = state.svd, g = state.grey, diff = new Float32Array(m * n); let se = 0;
+  for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) { const d = g[i][j] - clamp255(recon[i * n + j]); diff[i * n + j] = Math.abs(d); se += d * d; }
+  return { mse: se / (m * n), diff };
+}
+function drawGrey(cv, arr, w, h) {
+  cv.width = w; cv.height = h; const ctx = cv.getContext('2d'), img = ctx.createImageData(w, h);
+  for (let p = 0; p < w * h; p++) { const v = clamp255(Math.round(arr[p])), o = p * 4; img.data[o] = img.data[o + 1] = img.data[o + 2] = v; img.data[o + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+}
+function drawGreyMatrix(cv, mat, w, h) { const f = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) f[y * w + x] = mat[y][x]; drawGrey(cv, f, w, h); }
+
+function renderSVDMaths() {
+  const { m, n, r } = state.svd;
+  $('mathsBody').innerHTML = `
+    <p class="mnote">The image is a matrix <b>A</b> of ${m}\u00d7${n} brightness values. The SVD writes it as a sum of ${r} rank-one layers, ordered by importance. Keeping the first <b>k</b> layers gives the best possible rank-k approximation (the Eckart\u2013Young theorem).</p>
+    <div class="formula"><div class="lab">Greyscale luminance</div><span class="tex" data-tex="Y=0.299R+0.587G+0.114B"></span></div>
+    <div class="formula"><div class="lab">Decomposition and rank-k approximation</div><span class="tex" data-display="1" data-tex="A=U\\Sigma V^{\\mathsf T}=\\sum_{i=1}^{r}\\sigma_i u_i v_i^{\\mathsf T}\\qquad A_k=\\sum_{i=1}^{k}\\sigma_i u_i v_i^{\\mathsf T}"></span></div>
+
+    <h4>The first layers</h4>
+    <p class="mnote">Each layer is a single outer product, \u03c3<sub>i</sub> u<sub>i</sub> v<sub>i</sub><sup>T</sup>. Layer 1 is a blurry average of the whole picture; later layers add progressively finer structure. Mid-grey means zero.</p>
+    <div class="layers" id="layerStrip"></div>
+
+    <h4>The singular value spectrum</h4>
+    <canvas class="chart" id="svdChart" width="640" height="300"></canvas>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--navy)"></span>kept (i \u2264 k)</span>
+      <span><span class="sw" style="background:var(--oxblood);opacity:.55"></span>discarded</span>
+      <span><span class="sw" style="background:var(--ink)"></span>cumulative energy</span>
+    </div>
+    <div class="formula"><div class="lab">Storage and quality</div><span class="tex" data-display="1" data-tex="\\underbrace{mn}_{\\text{before}}\\ \\text{vs}\\ \\underbrace{k(m+n+1)}_{\\text{after}}\\qquad \\mathrm{PSNR}=10\\log_{10}\\tfrac{255^2}{\\mathrm{MSE}}\\,\\text{dB}"></span></div>
+    <p class="mnote" id="svdMathNote"></p>`;
+  renderFormulas(); drawLayers();
+}
+
+function drawLayers() {
+  const host = $('layerStrip'); if (!host) return;
+  const { V, S, m, n, r } = state.svd, sU = state.scaledU, count = Math.min(6, r);
+  host.innerHTML = '';
+  for (let t = 0; t < count; t++) {
+    const comp = new Float32Array(m * n); let mx = 1e-9;
+    for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) { const v = sU[i * r + t] * V[j * r + t]; comp[i * n + j] = v; if (Math.abs(v) > mx) mx = Math.abs(v); }
+    const fig = document.createElement('figure'), cv = document.createElement('canvas'), cap = document.createElement('figcaption');
+    const arr = new Float32Array(m * n); for (let p = 0; p < m * n; p++) arr[p] = 128 + 127 * comp[p] / mx;
+    drawGrey(cv, arr, n, m);
+    cap.textContent = '\u03c3' + sub(t + 1) + ' = ' + fmt(S[t], S[t] > 99 ? 0 : 1);
+    fig.appendChild(cv); fig.appendChild(cap); host.appendChild(fig);
+  }
+}
+
+function updateSVD() {
+  if (!state.svd || state.mode !== 'svd') return;
+  const { m, n, r, S } = state.svd, k = state.k;
+  const recon = reconstructRankK(k);
+  drawGreyMatrix($('origCanvas'), state.grey, n, m);
+  drawGrey($('compCanvas'), recon, n, m);
+  $('compTag').textContent = 'rank ' + k;
+
+  const { mse, diff } = errorVsOriginal(recon); drawError(diff, n, m);
+  const psnr = mse === 0 ? Infinity : 10 * Math.log10(255 * 255 / mse);
+  let keptE = 0; for (let t = 0; t < k; t++) keptE += S[t] * S[t];
+  const energyPct = 100 * keptE / state.totalEnergy;
+  const orig = m * n, comp = k * (m + n + 1), ratio = orig / comp;
+
+  $('statRow').innerHTML = statHTML([
+    ['Smaller by', ratio >= 1 ? fmt(ratio, 1) + '\u00d7' : '-', 'maroon'],
+    ['Energy kept', fmt(energyPct, 0) + '%', 'navy'],
+    ['PSNR', psnr === Infinity ? '\u221e' : fmt(psnr, 0) + ' dB', 'navy'],
+  ]);
+  setSizeBar('Number of stored values', orig, Math.min(comp, orig * 1.0001), fmtInt);
+  $('insight').innerHTML = ratio >= 1
+    ? `Keeping just <b>${k}</b> of ${r} layers rebuilds <b>${fmt(energyPct, 0)}%</b> of the picture's energy with about <b>${fmt(ratio, 1)}\u00d7</b> less data.`
+    : `At k = <b>${k}</b> almost everything is kept, so storage is no longer smaller. Slide left to compress.`;
+
+  const note = $('svdMathNote');
+  if (note) {
+    const need = f => { let a = 0; for (let t = 0; t < r; t++) { a += S[t] * S[t]; if (a / state.totalEnergy >= f) return t + 1; } return r; };
+    note.innerHTML = `At k = <b>${k}</b>: energy kept <b>${fmt(energyPct, 1)}%</b>, storage <b>${fmtInt(comp)}</b> vs <b>${fmtInt(orig)}</b> values (<b>${fmt(ratio, 1)}:1</b>), PSNR <b>${psnr === Infinity ? '\u221e' : fmt(psnr, 2) + ' dB'}</b>. Reaching 95% of the energy needs <b>${need(0.95)}</b> layers; 99% needs <b>${need(0.99)}</b>.`;
+  }
+  drawSpectrum(k);
+}
+
+function drawSpectrum(k) {
+  const cv = $('svdChart'); if (!cv) return;
+  const { S, r } = state.svd, ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const padL = 44, padR = 44, padT = 14, padB = 30, pW = W - padL - padR, pH = H - padT - padB;
+  ctx.clearRect(0, 0, W, H);
+  const eps = 1e-6; let maxS = S[0], minS = S[0];
+  for (let i = 0; i < r; i++) { if (S[i] > maxS) maxS = S[i]; if (S[i] > eps && S[i] < minS) minS = S[i]; }
+  const lMax = Math.log10(Math.max(maxS, eps)), lMin = Math.log10(Math.max(minS, eps)), span = Math.max(lMax - lMin, 1e-6);
+  const yOf = s => padT + pH * (1 - (Math.log10(Math.max(s, eps)) - lMin) / span);
+  ctx.strokeStyle = '#e4dfd2'; ctx.fillStyle = '#8c8f9a'; ctx.font = '11px Inter,system-ui,sans-serif';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let p = Math.ceil(lMin); p <= Math.floor(lMax); p++) { const y = yOf(Math.pow(10, p)); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pW, y); ctx.stroke(); ctx.fillText('10' + sup(p), padL - 5, y); }
+  ctx.textAlign = 'left'; ctx.fillStyle = '#131a2e';
+  for (let pct = 0; pct <= 100; pct += 50) { const y = padT + pH * (1 - pct / 100); ctx.fillText(pct + '%', padL + pW + 5, y); }
+  const bw = pW / r;
+  for (let i = 0; i < r; i++) { const x = padL + i * bw, y = yOf(S[i]); ctx.fillStyle = i < k ? '#1b2c52' : '#7d2a36'; ctx.globalAlpha = i < k ? 1 : 0.5; ctx.fillRect(x, y, Math.max(bw - 0.5, 0.6), padT + pH - y); }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#131a2e'; ctx.lineWidth = 2; ctx.beginPath(); let acc = 0;
+  for (let i = 0; i < r; i++) { acc += S[i] * S[i]; const x = padL + (i + 0.5) * bw, y = padT + pH * (1 - acc / state.totalEnergy); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+  ctx.stroke();
+  const xk = padL + k * bw; ctx.strokeStyle = '#a07f35'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(xk, padT); ctx.lineTo(xk, padT + pH); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#7d2a36'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText('k = ' + k, Math.min(Math.max(xk, padL + 18), padL + pW - 18), padT + 11);
+  ctx.fillStyle = '#8c8f9a'; ctx.textBaseline = 'alphabetic'; ctx.fillText('singular values \u03c3\u2081 \u2026 \u03c3' + sub(r) + '  (log scale)', padL + pW / 2, H - 8);
+}
+function sup(n) { const m = { '-': '\u207b', 0: '\u2070', 1: '\u00b9', 2: '\u00b2', 3: '\u00b3', 4: '\u2074', 5: '\u2075', 6: '\u2076', 7: '\u2077', 8: '\u2078', 9: '\u2079' }; return String(n).split('').map(c => m[c] || c).join(''); }
+function sub(n) { const m = { 0: '\u2080', 1: '\u2081', 2: '\u2082', 3: '\u2083', 4: '\u2084', 5: '\u2085', 6: '\u2086', 7: '\u2087', 8: '\u2088', 9: '\u2089' }; return String(n).split('').map(c => m[c] || c).join(''); }
+
+/* =========================================================================
+   SECTION 6.  MODE 2: DCT / JPEG-style colour compression.
+   ========================================================================= */
+const QY = [16,11,10,16,24,40,51,61,12,12,14,19,26,58,60,55,14,13,16,24,40,57,69,56,14,17,22,29,51,87,80,62,18,22,37,56,68,109,103,77,24,35,55,64,81,104,113,92,49,64,78,87,103,121,120,101,72,92,95,98,112,100,103,99];
+const QC = [17,18,24,47,99,99,99,99,18,21,26,66,99,99,99,99,24,26,56,99,99,99,99,99,47,66,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99];
+const ZIGZAG = [0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63];
+const COS = Array.from({ length: 8 }, (_, u) => Float64Array.from({ length: 8 }, (_, x) => Math.cos((2 * x + 1) * u * Math.PI / 16)));
+const ALPHA = Float64Array.from({ length: 8 }, (_, u) => u === 0 ? Math.sqrt(1 / 8) : Math.sqrt(2 / 8));
+function dct8(block, out) { const tmp = new Float64Array(64);
+  for (let v = 0; v < 8; v++) for (let x = 0; x < 8; x++) { let s = 0; for (let y = 0; y < 8; y++) s += block[y * 8 + x] * COS[v][y]; tmp[v * 8 + x] = s; }
+  for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) { let s = 0; for (let x = 0; x < 8; x++) s += tmp[v * 8 + x] * COS[u][x]; out[v * 8 + u] = ALPHA[u] * ALPHA[v] * s; } }
+function idct8(coef, out) { const tmp = new Float64Array(64);
+  for (let y = 0; y < 8; y++) for (let u = 0; u < 8; u++) { let s = 0; for (let v = 0; v < 8; v++) s += ALPHA[v] * coef[v * 8 + u] * COS[v][y]; tmp[y * 8 + u] = s; }
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { let s = 0; for (let u = 0; u < 8; u++) s += ALPHA[u] * tmp[y * 8 + u] * COS[u][x]; out[y * 8 + x] = s; } }
+function scaleQ(base, q) { const S = q < 50 ? Math.floor(5000 / q) : 200 - 2 * q, out = new Int32Array(64); for (let i = 0; i < 64; i++) out[i] = Math.min(255, Math.max(1, Math.floor((base[i] * S + 50) / 100))); return out; }
+
+function buildDCT() {
+  const { rgba, cols: w, rows: h } = state;
+  const bw = Math.ceil(w / 8), bh = Math.ceil(h / 8), pw = bw * 8, ph = bh * 8;
+  const Y = new Float64Array(pw * ph), Cb = new Float64Array(pw * ph), Cr = new Float64Array(pw * ph);
+  for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+    const sx = Math.min(x, w - 1), sy = Math.min(y, h - 1), i = (sy * w + sx) * 4, R = rgba[i], G = rgba[i + 1], B = rgba[i + 2], o = y * pw + x;
+    Y[o] = 0.299 * R + 0.587 * G + 0.114 * B; Cb[o] = 128 - 0.168736 * R - 0.331264 * G + 0.5 * B; Cr[o] = 128 + 0.5 * R - 0.418688 * G - 0.081312 * B;
+  }
+  const chans = [Y, Cb, Cr], coeffs = chans.map(() => new Float64Array(bw * bh * 64)), blk = new Float64Array(64), out = new Float64Array(64);
+  for (let c = 0; c < 3; c++) { const ch = chans[c], dst = coeffs[c];
+    for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+      for (let yy = 0; yy < 8; yy++) for (let xx = 0; xx < 8; xx++) blk[yy * 8 + xx] = ch[(by * 8 + yy) * pw + (bx * 8 + xx)] - 128;
+      dct8(blk, out); dst.set(out, (by * bw + bx) * 64); } }
+  let best = 0, bestAC = -1;
+  for (let b = 0; b < bw * bh; b++) { let ac = 0; for (let t = 1; t < 64; t++) { const v = coeffs[0][b * 64 + t]; ac += v * v; } if (ac > bestAC) { bestAC = ac; best = b; } }
+  state.dct = { coeffs, bw, bh, pw, ph, example: best };
+}
+
+function renderDCTMaths() {
+  $('mathsBody').innerHTML = `
+    <p class="mnote">Colour is split into brightness (Y) and two colour-difference channels (C<sub>b</sub>, C<sub>r</sub>). Each 8\u00d78 block is transformed by the DCT, the coefficients are divided by a quantisation table and rounded, which sends most of them to zero, and entropy then measures how much information is left.</p>
+    <div class="formula"><div class="lab">RGB to YCbCr (BT.601)</div><span class="tex" data-display="1" data-tex="\\begin{aligned}Y&=0.299R+0.587G+0.114B\\\\C_b&=128-0.169R-0.331G+0.5B\\\\C_r&=128+0.5R-0.419G-0.081B\\end{aligned}"></span></div>
+    <div class="formula"><div class="lab">DCT, quantise, entropy</div><span class="tex" data-display="1" data-tex="F(u,v)=\\tfrac14 C(u)C(v)\\!\\sum_{x,y} f\\cos\\cos\\quad \\hat F=\\operatorname{round}\\!\\big(\\tfrac{F}{Q}\\big)\\quad H=-\\!\\sum p\\log_2 p"></span></div>
+
+    <h4>The 64 building blocks</h4>
+    <p class="mnote">Every 8\u00d78 block of the picture is a weighted sum of these 64 cosine patterns. Frequency rises to the right and downwards. Faded patterns are the ones the current quality setting rounds to zero in the busiest block of your image.</p>
+    <canvas class="basis" id="basisChart" width="224" height="224"></canvas>
+
+    <h4>Information before and after</h4>
+    <div class="stats" id="entRow" style="margin-top:4px"></div>
+    <p class="mnote" id="dctMathNote"></p>
+    <div style="font-size:.78rem;color:var(--muted);margin-top:8px">Busiest Y block, read in zig-zag order (zeros greyed):</div>
+    <div class="zig" id="zigLine"></div>`;
+  renderFormulas();
+}
+
+function drawBasis(quant) {
+  const cv = $('basisChart'); if (!cv) return;
+  const ctx = cv.getContext('2d'), tile = 26, gap = 2, off = document.createElement('canvas'); off.width = off.height = 8;
+  const octx = off.getContext('2d'), img = octx.createImageData(8, 8);
+  ctx.clearRect(0, 0, cv.width, cv.height); ctx.imageSmoothingEnabled = false;
+  for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      const val = Math.round(128 + 127 * COS[u][x] * COS[v][y]), o = (y * 8 + x) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = val; img.data[o + 3] = 255;
+    }
+    octx.putImageData(img, 0, 0);
+    const px = u * (tile + gap) + 1, py = v * (tile + gap) + 1;
+    ctx.drawImage(off, px, py, tile, tile);
+    if (quant && quant[v * 8 + u] === 0) { ctx.fillStyle = 'rgba(243,239,230,0.78)'; ctx.fillRect(px, py, tile, tile); }
+  }
+}
+
+function updateDCT() {
+  if (!state.dct || state.mode !== 'dct') return;
+  const d = state.dct, q = state.quality, qY = scaleQ(QY, q), qC = scaleQ(QC, q), qtabs = [qY, qC, qC];
+  const blocks = d.bw * d.bh, totalCoef = blocks * 64 * 3;
+  const before = new Map(), after = new Map(); const bump = (m, k) => m.set(k, (m.get(k) || 0) + 1); let zeros = 0;
+  const recon = [new Float64Array(d.pw * d.ph), new Float64Array(d.pw * d.ph), new Float64Array(d.pw * d.ph)];
+  const deq = new Float64Array(64), sp = new Float64Array(64);
+  for (let c = 0; c < 3; c++) { const src = d.coeffs[c], qt = qtabs[c], dst = recon[c];
+    for (let b = 0; b < blocks; b++) { const base = b * 64;
+      for (let t = 0; t < 64; t++) { const f = src[base + t]; bump(before, Math.round(f)); const Q = Math.round(f / qt[t]); bump(after, Q); if (Q === 0) zeros++; deq[t] = Q * qt[t]; }
+      idct8(deq, sp); const bx = (b % d.bw) * 8, by = Math.floor(b / d.bw) * 8;
+      for (let yy = 0; yy < 8; yy++) for (let xx = 0; xx < 8; xx++) dst[(by + yy) * d.pw + (bx + xx)] = sp[yy * 8 + xx] + 128; } }
+
+  const Hb = entropy(before, totalCoef), Ha = entropy(after, totalCoef), sparsity = 100 * zeros / totalCoef;
+  const bitsAfter = Ha * totalCoef, rawBits = state.cols * state.rows * 24, ratio = rawBits / Math.max(bitsAfter, 1);
+
+  const { cols: w, rows: h, rgba } = state, rr = new Uint8ClampedArray(w * h * 4), diff = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * d.pw + x, Y = recon[0][o], Cb = recon[1][o] - 128, Cr = recon[2][o] - 128, i = (y * w + x) * 4;
+    const R = clamp255(Y + 1.402 * Cr), G = clamp255(Y - 0.344136 * Cb - 0.714136 * Cr), B = clamp255(Y + 1.772 * Cb);
+    rr[i] = R; rr[i + 1] = G; rr[i + 2] = B; rr[i + 3] = 255;
+    diff[y * w + x] = (Math.abs(R - rgba[i]) + Math.abs(G - rgba[i + 1]) + Math.abs(B - rgba[i + 2])) / 3;
+  }
+  drawRGBA($('origCanvas'), state.rgba, w, h); drawRGBA($('compCanvas'), rr, w, h); drawError(diff, w, h);
+  $('compTag').textContent = 'quality ' + q;
+
+  $('statRow').innerHTML = statHTML([
+    ['Smaller by', fmt(ratio, 1) + '\u00d7', 'maroon'],
+    ['Zeros', fmt(sparsity, 0) + '%', 'navy'],
+    ['Est. size', fmt(bitsAfter / 8192, 1) + ' KB', 'navy'],
+  ]);
+  setSizeBar('Raw 24-bit pixels versus estimated entropy-coded size, in bytes', rawBits / 8, Math.min(bitsAfter / 8, rawBits / 8), fmtInt);
+  $('insight').innerHTML = `At quality <b>${q}</b>, <b>${fmt(sparsity, 0)}%</b> of the transform coefficients round to zero, leaving roughly <b>${fmt(ratio, 1)}\u00d7</b> less data than the raw pixels.`;
+
+  const entRow = $('entRow'); if (entRow) entRow.innerHTML = statHTML([
+    ['Entropy before', fmt(Hb, 2) + ' b', 'navy'],
+    ['Entropy after', fmt(Ha, 2) + ' b', 'maroon'],
+    ['Reduction', fmt(100 * (1 - Ha / Math.max(Hb, 1e-9)), 0) + '%', 'maroon'],
+  ]);
+  const note = $('dctMathNote'); if (note) note.innerHTML = `Entropy falls from <b>${fmt(Hb, 2)}</b> to <b>${fmt(Ha, 2)}</b> bits per coefficient. The drop in information, not the DCT itself, is where the saving comes from. Estimated size \u2248 <b>${fmtInt(bitsAfter / 8)}</b> bytes against <b>${fmtInt(rawBits / 8)}</b> raw.`;
+
+  const b = d.example, base = b * 64, quant = new Int32Array(64);
+  for (let t = 0; t < 64; t++) quant[t] = Math.round(d.coeffs[0][base + t] / qY[t]);
+  drawBasis(quant);
+  const zz = ZIGZAG.map(i => quant[i]); let eob = zz.length; while (eob > 0 && zz[eob - 1] === 0) eob--;
+  $('zigLine').innerHTML = zz.map((v, i) => (i >= eob || v === 0) ? `<span class="z">${v}</span>` : `<b>${v}</b>`).join(' ');
+}
+function entropy(counts, total) { let H = 0; counts.forEach(c => { const p = c / total; if (p > 0) H -= p * Math.log2(p); }); return H; }
+function drawRGBA(cv, rgba, w, h) { cv.width = w; cv.height = h; const ctx = cv.getContext('2d'), img = ctx.createImageData(w, h); img.data.set(rgba); ctx.putImageData(img, 0, 0); }
+
+/* =========================================================================
+   SECTION 7.  Shared UI: stats, formulas, download, reset.
+   ========================================================================= */
+function statHTML(items) { return items.map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div></div>`).join(''); }
+function renderFormulas() {
+  document.querySelectorAll('.tex').forEach(el => { const tex = el.getAttribute('data-tex');
+    if (window.katex) { try { katex.render(tex, el, { throwOnError: false, displayMode: el.dataset.display === '1' }); return; } catch (e) {} }
+    el.textContent = tex; el.style.fontFamily = 'var(--mono)'; });
+}
+window.addEventListener('load', renderFormulas);
+
+/* Download the compressed image as a PNG. Uses a normal download link when
+   hosted or opened locally, and the platform "downloads" capability when run
+   inside the Claude artifact viewer, which blocks direct downloads. */
+async function doDownload() {
+  const cv = $('compCanvas'); if (!cv || !cv.width) return;
+  const name = state.mode === 'svd' ? `compressed-rank-${state.k}.png` : `compressed-quality-${state.quality}.png`;
+  const blob = await new Promise(res => cv.toBlob(res, 'image/png'));
+  if (!blob) return;
+  if (window.claude && typeof window.claude.use === 'function') {
+    try {
+      const downloads = await window.claude.use('downloads');
+      if (downloads) { await downloads.save({ filename: name, data: blob }); return; }
+    } catch (e) { return; }
+  }
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+$('downloadBtn').addEventListener('click', doDownload);
+
+$('resetBtn').addEventListener('click', () => {
+  Object.assign(state, { rgba: null, grey: null, svd: null, dct: null, scaledU: null, cols: 0, rows: 0, k: 1, quality: 50 });
+  $('controlCard').classList.add('hidden'); $('resultCard').classList.add('hidden'); $('mathsPanel').classList.add('hidden');
+  $('mathsPanel').open = false; $('sliderVal').textContent = '-'; hideMsg();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+</script>
+</body>
+</html>
