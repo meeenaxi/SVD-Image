@@ -64,7 +64,8 @@
     --radius:14px;
   }
   *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html,body{ margin:0; padding:0; }
+  html,body{ margin:0; padding:0; overflow-x:hidden; }
+  html{ -webkit-text-size-adjust:100%; }
   body{
     background:var(--paper); color:var(--ink); font-family:var(--sans);
     font-size:16.5px; line-height:1.55; -webkit-font-smoothing:antialiased;
@@ -73,7 +74,7 @@
       linear-gradient(90deg, rgba(19,26,46,.035) 1px, transparent 1px);
     background-size:28px 28px;
   }
-  .wrap{ max-width:640px; margin:0 auto; padding:0 16px calc(48px + env(safe-area-inset-bottom)); }
+  .wrap{ max-width:680px; margin:0 auto; padding:0 16px calc(48px + env(safe-area-inset-bottom)); }
   :focus-visible{ outline:2px solid var(--brass); outline-offset:2px; }
 
   /* ---- Hero -------------------------------------------------------------- */
@@ -177,11 +178,22 @@
   .stage[data-view=side]{ display:grid; grid-template-columns:1fr 1fr; gap:8px; border:none; background:none; overflow:visible; }
   .stage[data-view=side] .layer{ border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .stage[data-view=side] .err, .stage[data-view=side] .handle{ display:none; }
+  .stage[data-view=side] .layer{ display:flex; flex-direction:column; background:var(--card); }
+  .stage[data-view=side] .layer figcaption{ position:static; border-radius:0; background:var(--navy); color:#fff;
+    justify-content:center; flex-wrap:wrap; gap:4px 8px; padding:6px 8px; font-size:.74rem; text-align:center; }
+  .stage[data-view=wipe], .stage[data-view=error]{ max-width:calc(68vh * var(--ar,1.33)); margin-left:auto; margin-right:auto; }
+  .stage[data-view=error] .err figcaption{ position:static; border-radius:0; justify-content:center; }
+  @media (max-width:600px){
+    /* wide pictures stack top/bottom so each gets the full phone width */
+    .stage[data-view=side][data-shape=wide]{ grid-template-columns:1fr; gap:10px; }
+  }
   .stage[data-view=error] .orig, .stage[data-view=error] .comp, .stage[data-view=error] .handle{ display:none; }
 
   .handle{ position:absolute; top:0; bottom:0; left:var(--wipe); width:2px; margin-left:-1px; background:#fff;
     box-shadow:0 0 0 1px rgba(19,26,46,.35); outline-offset:6px; }
-  .handle .knob{ position:absolute; top:50%; left:50%; width:34px; height:34px; margin:-17px 0 0 -17px; border-radius:50%;
+  .handle{ width:3px; margin-left:-1.5px; }
+  .handle::before{ content:""; position:absolute; top:0; bottom:0; left:-18px; right:-18px; }
+  .handle .knob{ position:absolute; top:50%; left:50%; width:38px; height:38px; margin:-19px 0 0 -19px; border-radius:50%;
     background:var(--navy); border:2px solid #fff; display:grid; place-items:center; box-shadow:0 2px 8px rgba(0,0,0,.35); }
   .handle .knob svg{ width:18px; height:18px; stroke:#fff; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .hint{ font-size:.76rem; color:var(--muted); margin:8px 0 0; }
@@ -245,6 +257,26 @@
   footer{ color:var(--muted); font-size:.78rem; margin-top:28px; text-align:center; line-height:1.7; }
   footer a{ color:var(--oxblood); }
   .engine-badge b{ color:var(--navy); }
+  @media (max-width:420px){
+    body{ font-size:16px; }
+    .wrap{ padding-left:12px; padding-right:12px; }
+    .hero{ margin:0 -12px 18px; padding-left:16px; padding-right:16px; }
+    .card{ padding:14px; }
+    .stats{ gap:6px; }
+    .stat{ padding:9px 4px; }
+    .stat .k{ font-size:.6rem; letter-spacing:.04em; }
+    .stat .v{ font-size:.98rem; }
+    .sizebar .row{ grid-template-columns:70px 1fr auto; gap:8px; }
+    .seg.compact button{ font-size:.78rem; padding:9px 2px; }
+    .actions{ flex-wrap:wrap; }
+    .layers{ gap:5px; }
+    .layers figcaption{ font-size:.6rem; }
+    .chips .cl{ width:100%; }
+    .chip{ flex:1; padding:9px 8px; }
+    details.maths > summary{ padding:14px; }
+    .maths-body{ padding:4px 14px 16px; }
+  }
+  .katex-display{ overflow-x:auto; overflow-y:hidden; }
   @media (prefers-reduced-motion:reduce){ *{ animation:none !important; transition:none !important; } }
 </style>
 </head>
@@ -358,11 +390,10 @@
 /* =========================================================================
    SECTION 0.  SVD library with a graceful fallback.
    ========================================================================= */
-let mlMatrix = null;
-try {
-  const mod = await import('https://cdn.jsdelivr.net/npm/ml-matrix@6/+esm');
-  if (mod && typeof mod.SingularValueDecomposition === 'function' && typeof mod.Matrix === 'function') mlMatrix = mod;
-} catch (e) { mlMatrix = null; }
+/* The external ml-matrix library was removed: it could loop forever on
+   rank-deficient images (such as the built-in sample) and its top-level
+   await blocked the page. The built-in Jacobi solver is bounded and safe. */
+const mlMatrix = null;
 const SVD_ENGINE = mlMatrix ? 'ml-matrix (Golub-Reinsch)' : 'built-in Jacobi fallback';
 document.getElementById('engineText').textContent = SVD_ENGINE;
 
@@ -391,9 +422,10 @@ function jacobiSymmetric(ain) {
   const d = new Float64Array(n), b = new Float64Array(n), z = new Float64Array(n);
   for (let i = 0; i < n; i++) { d[i] = a[i][i]; b[i] = a[i][i]; }
   const rot = (m, s, tau, i, j, k, l) => { const g = m[i][j], h = m[k][l]; m[i][j] = g - s * (h + g * tau); m[k][l] = h + s * (g - h * tau); };
-  for (let sweep = 0; sweep < 100; sweep++) {
+  let diagSum = 0; for (let i = 0; i < n; i++) diagSum += Math.abs(a[i][i]);
+  for (let sweep = 0; sweep < 30; sweep++) {
     let sm = 0; for (let p = 0; p < n - 1; p++) for (let q = p + 1; q < n; q++) sm += Math.abs(a[p][q]);
-    if (sm === 0) break;
+    if (sm === 0 || sm < 1e-13 * diagSum) break;
     const tresh = sweep < 4 ? 0.2 * sm / (n * n) : 0;
     for (let p = 0; p < n - 1; p++) for (let q = p + 1; q < n; q++) {
       const g = 100 * Math.abs(a[p][q]);
@@ -527,6 +559,7 @@ function ingest(img) {
   $('controlCard').classList.remove('hidden');
   $('resultCard').classList.remove('hidden');
   $('mathsPanel').classList.remove('hidden');
+  stage.dataset.shape = w >= h * 0.9 ? 'wide' : 'tall'; stage.style.setProperty('--ar', (w / h).toFixed(3));
   setWipe(50);
   prepareMode();
   $('controlCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -742,11 +775,12 @@ function drawSpectrum(k) {
   const { S, r } = state.svd, ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
   const padL = 44, padR = 44, padT = 14, padB = 30, pW = W - padL - padR, pH = H - padT - padB;
   ctx.clearRect(0, 0, W, H);
+  const fs = cv.clientWidth > 50 ? Math.min(22, Math.max(11, Math.round(11 * W / cv.clientWidth * 0.95))) : 11;
   const eps = 1e-6; let maxS = S[0], minS = S[0];
   for (let i = 0; i < r; i++) { if (S[i] > maxS) maxS = S[i]; if (S[i] > eps && S[i] < minS) minS = S[i]; }
   const lMax = Math.log10(Math.max(maxS, eps)), lMin = Math.log10(Math.max(minS, eps)), span = Math.max(lMax - lMin, 1e-6);
   const yOf = s => padT + pH * (1 - (Math.log10(Math.max(s, eps)) - lMin) / span);
-  ctx.strokeStyle = '#e4dfd2'; ctx.fillStyle = '#8c8f9a'; ctx.font = '11px Inter,system-ui,sans-serif';
+  ctx.strokeStyle = '#e4dfd2'; ctx.fillStyle = '#8c8f9a'; ctx.font = fs + 'px Inter,system-ui,sans-serif';
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   for (let p = Math.ceil(lMin); p <= Math.floor(lMax); p++) { const y = yOf(Math.pow(10, p)); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pW, y); ctx.stroke(); ctx.fillText('10' + sup(p), padL - 5, y); }
   ctx.textAlign = 'left'; ctx.fillStyle = '#131a2e';
@@ -893,6 +927,7 @@ function renderFormulas() {
     el.textContent = tex; el.style.fontFamily = 'var(--mono)'; });
 }
 window.addEventListener('load', renderFormulas);
+$('mathsPanel').addEventListener('toggle', () => { if ($('mathsPanel').open && state.svd && state.mode === 'svd') drawSpectrum(state.k); });
 
 /* Download the compressed image as a PNG. Uses a normal download link when
    hosted or opened locally, and the platform "downloads" capability when run
